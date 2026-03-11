@@ -47,6 +47,8 @@ db.exec(`
 const migrations = [
     `ALTER TABLE memories ADD COLUMN importance INTEGER DEFAULT 5`,
     `ALTER TABLE messages ADD COLUMN tool_name TEXT`,
+    `ALTER TABLE messages ADD COLUMN tool_calls TEXT`,
+    `ALTER TABLE messages ADD COLUMN tool_call_id TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_messages_user_ts ON messages(user_id, timestamp DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_memories_user_cat ON memories(user_id, category)`,
 ];
