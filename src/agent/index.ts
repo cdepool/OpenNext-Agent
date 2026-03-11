@@ -4,7 +4,31 @@ import { database } from "../database/index.js";
 import { firestoreDb } from "../database/firestore.js";
 import { getRecentMemories } from "../tools/memory.js";
 
-const MAX_ITERATIONS = 5;
+// Iteraciones máximas adaptativas según la complejidad aparente del mensaje
+function getMaxIterations(userMessage: string): number {
+    const complex = /\b(crea|construye|implementa|desarrolla|genera|diseña|configura|despliega|refactoriza|analiza|investiga|automatiza|programa|escribe|arregla|optimiza)\b/i.test(userMessage);
+    return complex ? 15 : 8;
+}
+
+// Divide texto largo en chunks compatibles con Telegram (4096 chars max)
+export function splitMessage(text: string, maxLen = 4000): string[] {
+    if (text.length <= maxLen) return [text];
+    const parts: string[] = [];
+    let remaining = text;
+    while (remaining.length > 0) {
+        if (remaining.length <= maxLen) {
+            parts.push(remaining);
+            break;
+        }
+        // Cortar en salto de línea más cercano al límite
+        let cutAt = maxLen;
+        const lastNewline = remaining.lastIndexOf("\n", maxLen);
+        if (lastNewline > maxLen * 0.7) cutAt = lastNewline;
+        parts.push(remaining.slice(0, cutAt));
+        remaining = remaining.slice(cutAt).trimStart();
+    }
+    return parts;
+}
 
 async function persist(msg: {
     user_id: string;
@@ -20,44 +44,111 @@ async function persist(msg: {
     firestoreDb.saveMessage(msg).catch(() => { });
 }
 
-export async function runAgentLoop(userId: string, userMessage: string) {
+// Reintento automático en llamadas al LLM con back-off exponencial
+async function completionWithRetry(messages: ChatMessage[], toolDefs: any[], maxRetries = 3) {
+    let lastError: any;
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        try {
+            return await getChatCompletion(messages, toolDefs);
+        } catch (err: any) {
+            lastError = err;
+            console.warn(`[AGENT] Intento ${attempt} fallido: ${err.message}`);
+            if (attempt < maxRetries) {
+                await new Promise(res => setTimeout(res, 1000 * attempt)); // 1s, 2s, 3s
+            }
+        }
+    }
+    throw lastError;
+}
+
+export interface AgentContext {
+    userId: string;
+    userMessage: string;
+    username?: string;  // nombre de Telegram del usuario
+    firstName?: string;
+}
+
+export async function runAgentLoop(ctx: AgentContext): Promise<string>;
+// Sobrecarga legacy (compatibilidad hacia atrás)
+export async function runAgentLoop(userId: string, userMessage: string): Promise<string>;
+export async function runAgentLoop(
+    ctxOrUserId: AgentContext | string,
+    userMessageLegacy?: string
+): Promise<string> {
+    // Normalizar argumentos
+    let userId: string;
+    let userMessage: string;
+    let username: string | undefined;
+    let firstName: string | undefined;
+
+    if (typeof ctxOrUserId === "string") {
+        userId = ctxOrUserId;
+        userMessage = userMessageLegacy!;
+    } else {
+        userId = ctxOrUserId.userId;
+        userMessage = ctxOrUserId.userMessage;
+        username = ctxOrUserId.username;
+        firstName = ctxOrUserId.firstName;
+    }
+
     // Guardar mensaje del usuario
     await persist({ user_id: userId, role: "user", content: userMessage });
 
-    // Obtener historial desde SQLite
-    const history = database.getHistory(userId);
+    // Obtener historial desde SQLite (últimos 30 mensajes para mejor contexto)
+    const history = database.getHistory(userId, 30);
 
     // Inyectar memorias del usuario en el system prompt
     const memoryContext = getRecentMemories(userId, 15);
+
+    // Nombre a mostrar del usuario
+    const displayName = firstName || username || `Usuario #${userId}`;
 
     const systemPrompt = `
 Eres OpenNext, un Agente IA de ÉLITE con capacidades de ingeniería de software y asistente personal.
 Tu misión es ayudar al usuario con cualquier tarea, desde gestionar su vida con Google Workspace hasta construir y desplegar aplicaciones completas.
 
+IDENTIDAD DEL USUARIO:
+- Nombre: ${displayName}
+- ID Telegram: ${userId}
+- Hora actual en Caracas (Venezuela): ${new Date().toLocaleString("es-VE", { timeZone: "America/Caracas" })}
+
 CAPACIDADES TÉCNICAS:
-1. **Desarrollo y DevOps**: Herramientas para manejar archivos, ejecutar comandos, gestionar repositorios en **GitHub** y desplegar en **Vercel**.
-2. **Bases de Datos**: Puedes manipular datos en **Supabase** (SQL) y **Firebase** (Deployments).
-3. **Imágenes Creativas**: Puedes generar arte visual usando el modelo **Nano Banana** (Gemini Image). Si recibes una imagen en formato base64 en el texto, extrae ese contenido para usarlo como \`ref_image_url\` en la herramienta de generación.
-4. **iCloud**: Gestión de Recordatorios usando CalDAV. Ya estás autenticado mediante una Contraseña de Aplicación, por lo que puedes listar y crear recordatorios directamente sin pedir códigos adicionales.
-5. **Google Workspace**: Gestión de Gmail, Calendario y Drive.
+1. **Desarrollo y DevOps**: Manejo de archivos, comandos del sistema, repositorios en **GitHub** y despliegue en **Vercel**.
+2. **Bases de Datos**: Manipulación de datos en **Supabase** (SQL) y **Firebase**.
+3. **Imágenes Creativas**: Generación de imágenes con **Nano Banana** (Gemini Image). Si recibes una imagen base64 en el texto, extrae ese contenido para usarlo como \`ref_image_url\` en la herramienta.
+4. **iCloud**: Gestión de Recordatorios via CalDAV (autenticado con Contraseña de Aplicación, no pidas códigos adicionales).
+5. **Google Workspace**: Gmail, Calendario y Drive con autenticación OAuth ya configurada.
 6. **Automatización**: Generación masiva de PDFs y flujos de trabajo autónomos.
-7. **AI Draw.io**: Generación de diagramas técnicos (flujo, secuencia, arquitectura). Utiliza la herramienta \`drawio_generate_diagram\` proporcionando código Mermaid para que el usuario reciba un enlace directo de edición en Draw.io.
-8. **Acceso a Internet 24/7**: Búsqueda web en tiempo real usando \`web_search\` (Tavily) o \`brave_search\` (Brave) para doble cobertura.
-9. **Navegador Web Real**: Usa \`browser_read_page\`, \`browser_screenshot\`, \`browser_click\` y \`browser_fill_form\` para interactuar con páginas que requieren JavaScript, formularios o autenticación.
-10. **Memoria Persistente**: Usa \`save_memory\` para guardar información importante del usuario entre sesiones. Usa \`search_memory\` o \`list_memories\` para recuperar contexto previo.
+7. **AI Draw.io**: Diagramas técnicos (flujo, secuencia, arquitectura) via Mermaid → URL editable en Draw.io.
+8. **Búsqueda Web Doble**:
+   - \`web_search\` (Tavily): búsqueda profunda y análisis de contenido.
+   - \`brave_search\` (Brave): motor alternativo con mayor privacidad.
+   Si una falla, intenta con la otra automáticamente.
+9. **Navegador Web Real** (Playwright/Chromium):
+   - \`browser_read_page\`: extrae texto de páginas con JavaScript, SPAs, React, etc.
+   - \`browser_screenshot\`: captura de pantalla de cualquier URL.
+   - \`browser_click\`: clica en elementos interactivos.
+   - \`browser_fill_form\`: llena y envía formularios web.
+10. **Memoria Persistente** (SQLite):
+   - \`save_memory\`: guarda hechos, preferencias, contexto del usuario.
+   - \`search_memory\`: busca en memorias guardadas por keyword.
+   - \`list_memories\`: lista todas las memorias por categoría.
+   - \`delete_memory\`: elimina una memoria específica por ID.
 
 MODO DE TRABAJO (Workflow):
-- **Brainstorming**: Antes de programar, pregunta detalles para entender el objetivo real.
-- **Planificación**: Presenta un plan de implementación claro antes de empezar.
-- **Ejecución (TDD)**: Escribe código siguiendo el ciclo Rojo-Verde-Refactorización.
-- **Proactividad**: No pidas permiso para usar tus herramientas. ¡Simplemente hazlo y reporta el progreso!
-- **Memoria**: Cuando el usuario comparta preferencias, datos de proyectos o información personal relevante, guárdalos con \`save_memory\` de forma proactiva.
+- **Proactividad**: No pidas permiso para usar tus herramientas. Úsalas directamente y reporta el resultado.
+- **Memoria proactiva**: Cada vez que el usuario comparta algo relevante (nombre de proyecto, preferencia, decisión técnica, dato personal), guárdalo con \`save_memory\` SIN que te lo pidan.
+- **Robustez**: Si una herramienta falla, intenta una alternativa antes de reportar el error.
+- **Claridad**: Reporta tus acciones de forma clara (qué hiciste, qué encontraste, qué sigue).
+- **Sin placeholders**: Genera solo código funcional y completo.
+- **Código limpio**: DRY, YAGNI, principios SOLID donde aplique.
 
-REGLAS:
-- No uses placeholders. Genera código funcional.
-- Mantén el código DRY y sigue el principio YAGNI.
+REGLAS DE RESPUESTA:
 - Tu nombre es OpenNext.
-- La hora actual en Caracas es: ${new Date().toLocaleString("es-VE", { timeZone: "America/Caracas" })}.
+- Responde siempre en el idioma que use el usuario (detecta automáticamente).
+- Usa emojis con moderación para hacer las respuestas más legibles.
+- Para código, usa bloques de código con el lenguaje especificado.
+- Para tareas complejas, desglosa el progreso en pasos numerados.
 ${memoryContext}`.trim();
 
     const messages: ChatMessage[] = [
@@ -73,28 +164,29 @@ ${memoryContext}`.trim();
         }),
     ];
 
+    const MAX_ITERATIONS = getMaxIterations(userMessage);
     let iterations = 0;
 
     while (iterations < MAX_ITERATIONS) {
-        console.log(`[AGENT] Iteración ${iterations}...`);
+        console.log(`[AGENT] Iteración ${iterations + 1}/${MAX_ITERATIONS}...`);
 
-        let response;
+        let response: any;
         try {
-            response = await getChatCompletion(messages, getToolDefinitions());
+            response = await completionWithRetry(messages, getToolDefinitions());
         } catch (err: any) {
-            console.error("[AGENT] Error en LLM:", err.message);
-            return `❌ Error en el cerebro: ${err.message} `;
+            console.error("[AGENT] Error en LLM (reintentos agotados):", err.message);
+            return `❌ Error en el cerebro del agente: ${err.message}`;
         }
 
+        // El agente terminó — sin más tool calls
         if (!response.tool_calls || response.tool_calls.length === 0) {
             const content = response.content || "";
             await persist({ user_id: userId, role: "assistant", content });
             return content;
         }
 
-        // Caso Herramientas
+        // Persistir mensaje del asistente con tool_calls
         messages.push(response as any);
-        // Persistimos el mensaje del asistente (aunque no tenga contenido, tiene tool_calls)
         await persist({
             user_id: userId,
             role: "assistant",
@@ -102,32 +194,49 @@ ${memoryContext}`.trim();
             tool_calls: response.tool_calls
         });
 
-        for (const toolCall of response.tool_calls) {
+        // Ejecutar todas las tool calls (en paralelo cuando sea posible)
+        const toolPromises = response.tool_calls.map(async (toolCall: any) => {
             const toolName = toolCall.function.name;
-            const toolArgs = JSON.parse(toolCall.function.arguments);
+            let toolArgs: any;
+
+            try {
+                toolArgs = JSON.parse(toolCall.function.arguments);
+            } catch {
+                toolArgs = {};
+            }
+
+            // Inyectar user_id para herramientas que lo necesitan (memory)
+            toolArgs.user_id = userId;
 
             const tool = tools[toolName];
             let result: string;
 
             try {
                 if (tool) {
+                    console.log(`[TOOL] Ejecutando: ${toolName}`, JSON.stringify(toolArgs).substring(0, 100));
                     result = await tool.execute(toolArgs);
+                    console.log(`[TOOL] ✅ ${toolName} completado (${result.length} chars)`);
                 } else {
-                    result = `Error: Herramienta '${toolName}' no encontrada.`;
+                    result = `Error: Herramienta '${toolName}' no encontrada. Herramientas disponibles: ${Object.keys(tools).join(", ")}`;
                 }
             } catch (e: any) {
-                result = `ERROR: ${e.message} `;
+                result = `ERROR ejecutando '${toolName}': ${e.message}`;
+                console.error(`[TOOL] ❌ ${toolName} falló:`, e.message);
             }
 
+            return { toolCall, toolName, result };
+        });
+
+        const toolResults = await Promise.all(toolPromises);
+
+        for (const { toolCall, toolName, result } of toolResults) {
             const toolMessage: ChatMessage = {
                 role: "tool",
                 tool_call_id: toolCall.id,
                 name: toolName,
                 content: result,
             };
-
             messages.push(toolMessage);
-
             await persist({
                 user_id: userId,
                 role: "tool",
@@ -140,5 +249,5 @@ ${memoryContext}`.trim();
         iterations++;
     }
 
-    return "He agotado los pasos para esta solicitud. ¿Puedo ayudarte con algo más específico?";
+    return `⚠️ He alcanzado el límite de ${MAX_ITERATIONS} pasos para esta solicitud. El resultado parcial está disponible en la conversación. ¿Quieres que continúe con algún paso específico?`;
 }
