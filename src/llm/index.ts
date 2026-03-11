@@ -20,13 +20,11 @@ const MODEL_PRIORITY = [
     "google/gemini-2.0-flash-001",
     "anthropic/claude-3.5-haiku",
     "meta-llama/llama-3.3-70b-instruct",
-].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i); // Deduplicar
+].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
 
 export async function getChatCompletion(messages: ChatMessage[], tools?: any[]) {
-    // Limpiar mensajes para asegurar que solo tengan campos válidos según el rol
     const cleanMessages = messages.map(m => {
         const msg: any = { role: m.role };
-        // Los mensajes tool pueden tener content null en algunos modelos, proteger contra esto
         msg.content = m.content ?? "";
         if (m.tool_calls && m.tool_calls.length > 0) msg.tool_calls = m.tool_calls;
         if (m.tool_call_id) msg.tool_call_id = m.tool_call_id;
@@ -56,12 +54,11 @@ export async function getChatCompletion(messages: ChatMessage[], tools?: any[]) 
                     "X-Title": "OpenNext"
                 },
                 body: JSON.stringify(requestBody),
-                signal: AbortSignal.timeout(90000), // 90s timeout
+                signal: AbortSignal.timeout(90000),
             });
 
             if (!response.ok) {
                 const errorText = await response.text();
-                // Si es rate limit o modelo no disponible, intentar el siguiente
                 if (response.status === 429 || response.status === 503 || response.status === 400) {
                     console.warn(`[LLM] Modelo ${model} falló (${response.status}), intentando fallback...`);
                     lastError = new Error(`OpenRouter ${response.status}: ${errorText}`);
@@ -85,7 +82,6 @@ export async function getChatCompletion(messages: ChatMessage[], tools?: any[]) 
                 console.warn(`[LLM] Timeout con ${model}, probando fallback...`);
                 continue;
             }
-            // Si no es un error recuperable, lanzar inmediatamente
             if (!err.message?.includes("429") && !err.message?.includes("503")) {
                 throw err;
             }
@@ -96,30 +92,45 @@ export async function getChatCompletion(messages: ChatMessage[], tools?: any[]) 
     throw lastError || new Error("Todos los modelos fallaron");
 }
 
+// ──────────────────────────────────────────────────────────────
+//  TRANSCRIPCIÓN DE AUDIO — Triple fallback STT
+// ──────────────────────────────────────────────────────────────
 export async function getAudioTranscription(filePath: string): Promise<string> {
+
+    // Intento 1: Groq Whisper turbo (más rápido)
     try {
-        const transcription = await groq.audio.transcriptions.create({
+        console.log("[STT] Intentando Groq whisper-large-v3-turbo...");
+        const result = await groq.audio.transcriptions.create({
             file: fs.createReadStream(filePath),
-            model: "whisper-large-v3-turbo", // Versión turbo: más rápida, misma calidad
+            model: "whisper-large-v3-turbo",
             response_format: "json",
             language: "es",
         });
-
-        return transcription.text;
-    } catch (error: any) {
-        // Fallback a whisper-large-v3 si el turbo falla
-        console.warn("[LLM] Whisper turbo falló, intentando con whisper-large-v3...");
-        try {
-            const transcription = await groq.audio.transcriptions.create({
-                file: fs.createReadStream(filePath),
-                model: "whisper-large-v3",
-                response_format: "json",
-                language: "es",
-            });
-            return transcription.text;
-        } catch (fallbackErr) {
-            console.error("Error en transcripción:", fallbackErr);
-            throw fallbackErr;
-        }
+        console.log("[STT] ✅ Groq turbo exitoso");
+        return result.text;
+    } catch (err: any) {
+        console.warn(`[STT] Groq turbo falló — ${err.status ?? err.message}`);
     }
+
+    // Intento 2: Groq Whisper v3 clásico
+    try {
+        console.log("[STT] Intentando Groq whisper-large-v3...");
+        const result = await groq.audio.transcriptions.create({
+            file: fs.createReadStream(filePath),
+            model: "whisper-large-v3",
+            response_format: "json",
+            language: "es",
+        });
+        console.log("[STT] ✅ Groq v3 exitoso");
+        return result.text;
+    } catch (err: any) {
+        console.warn(`[STT] Groq v3 también falló — ${err.status ?? err.message}`);
+    }
+
+    // Fallo total — error descriptivo (el bot capturará esto y lo mostrará al usuario)
+    console.error("[STT] ❌ Todos los motores STT fallaron. Causa probable: Groq 403 (IP bloqueada o cuenta sin acceso).");
+    throw new Error(
+        "No pude transcribir el audio. El servicio de Groq Whisper está bloqueado en esta IP (error 403). " +
+        "Envíame tu mensaje en texto y te respondo normal 🙂"
+    );
 }

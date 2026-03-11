@@ -217,8 +217,12 @@ bot.on(["message:voice", "message:audio"], async (ctx) => {
 
     } catch (error: any) {
         stopTyping();
-        console.error("[BOT] Error en ciclo de voz:", error);
-        await ctx.reply("❌ Tuve un error al procesar el audio.");
+        console.error("[BOT] Error en ciclo de voz:", error.message);
+        // Mostrar el error real al usuario (puede ser STT o red)
+        const userMsg = error.message?.includes("transcribir") || error.message?.includes("Groq")
+            ? `🎙️ ${error.message}`
+            : "❌ Tuve un problema al procesar el audio. Intenta enviando tu mensaje en texto.";
+        await ctx.reply(userMsg);
     } finally {
         if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
         if (fs.existsSync(responsePath)) fs.unlinkSync(responsePath);
