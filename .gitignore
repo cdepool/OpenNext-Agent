@@ -1,0 +1,36 @@
+# Dependencias
+node_modules/
+
+# Entorno
+.env
+.env.*
+
+# Base de datos SQLite
+database/*.db
+database/*.db-journal
+
+# Credenciales y Secretos
+client_secret.json
+src/gog_data/credentials.json
+src/gog_data/token.json
+src/gog_data/
+ credentials.json
+ token.json
+*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+!firebase.json
+!firestore.indexes.json
+
+# Compilación
+dist/
+dist
+
+# Logs
+logs
+*.log
+npm-debug.log*
+
+# OS
+.DS_Store

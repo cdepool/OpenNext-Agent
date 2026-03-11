@@ -1,0 +1,14 @@
+node_modules
+npm-debug.log
+.env
+memory.db
+memory.db-shm
+memory.db-wal
+service-account.json
+.firebase
+.firebaserc
+firestore.rules
+firestore.indexes.json
+dist
+.git
+*.md
