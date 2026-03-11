@@ -34,7 +34,6 @@ db.exec(`
     content TEXT NOT NULL,
     tags TEXT DEFAULT '',
     category TEXT DEFAULT 'general',
-    importance INTEGER DEFAULT 5, -- 1 (baja) a 10 (crítica)
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
@@ -42,8 +41,19 @@ db.exec(`
   -- Índices para rendimiento
   CREATE INDEX IF NOT EXISTS idx_messages_user_ts ON messages(user_id, timestamp DESC);
   CREATE INDEX IF NOT EXISTS idx_memories_user_cat ON memories(user_id, category);
-  CREATE INDEX IF NOT EXISTS idx_memories_importance ON memories(user_id, importance DESC);
 `);
+
+// Migraciones seguras (no rompen si ya existe la columna)
+const migrations = [
+    `ALTER TABLE memories ADD COLUMN importance INTEGER DEFAULT 5`,
+    `ALTER TABLE messages ADD COLUMN tool_name TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_messages_user_ts ON messages(user_id, timestamp DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_memories_user_cat ON memories(user_id, category)`,
+];
+
+for (const migration of migrations) {
+    try { db.exec(migration); } catch { /* columna o índice ya existe */ }
+}
 
 export interface Message {
     id?: number;
