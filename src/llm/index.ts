@@ -29,97 +29,115 @@ export async function getChatCompletion(messages: ChatMessage[], tools?: any[]) 
     let lastError: any;
 
     // --- 1. PRIMERO: Hetzner AI Inference (Servidor dedicado de alto rendimiento) ---
-    try {
-        console.log(`[LLM] Intentando Hetzner AI Inference (${HETZNER_AI_MODEL})...`);
-        const hetznerResponse = await fetch(HETZNER_AI_URL, {
-            method: "POST",
-            headers: {
-                "Authorization": `Bearer ${HETZNER_AI_TOKEN}`,
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-                model: HETZNER_AI_MODEL,
-                messages: cleanMessages,
-                tools: tools?.length ? tools : undefined,
-                tool_choice: tools?.length ? "auto" : undefined,
-                temperature: 0.7,
-                max_tokens: 4096,
-            }),
-            signal: AbortSignal.timeout(60000),
-        });
+    if (HETZNER_AI_TOKEN) {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+                console.log(`[LLM] Intentando Hetzner AI Inference (${HETZNER_AI_MODEL}, intento ${attempt}/2)...`);
+                const hetznerResponse = await fetch(HETZNER_AI_URL, {
+                    method: "POST",
+                    headers: {
+                        "Authorization": `Bearer ${HETZNER_AI_TOKEN}`,
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                        model: HETZNER_AI_MODEL,
+                        messages: cleanMessages,
+                        tools: tools?.length ? tools : undefined,
+                        tool_choice: tools?.length ? "auto" : undefined,
+                        temperature: 0.7,
+                        max_tokens: 4096,
+                    }),
+                    signal: AbortSignal.timeout(75000),
+                });
 
-        if (hetznerResponse.ok) {
-            const data = await hetznerResponse.json() as any;
-            const choice = data.choices?.[0]?.message;
-            if (choice) {
-                console.log("[LLM] ✅ Hetzner AI Inference exitoso");
-                return choice;
+                if (hetznerResponse.ok) {
+                    const data = await hetznerResponse.json() as any;
+                    const choice = data.choices?.[0]?.message;
+                    if (choice) {
+                        console.log("[LLM] ✅ Hetzner AI Inference exitoso");
+                        return choice;
+                    }
+                } else {
+                    const errText = await hetznerResponse.text();
+                    console.warn(`[LLM] Hetzner AI falló (${hetznerResponse.status}): ${errText}`);
+                    if (hetznerResponse.status < 500) break;
+                }
+            } catch (err: any) {
+                console.warn(`[LLM] Hetzner AI no respondió (intento ${attempt}): ${err.message}`);
+                lastError = err;
             }
-        } else {
-            const errText = await hetznerResponse.text();
-            console.warn(`[LLM] Hetzner AI falló (${hetznerResponse.status}): ${errText}`);
         }
-    } catch (err: any) {
-        console.warn(`[LLM] Hetzner AI no respondió: ${err.message}`);
-        lastError = err;
     }
 
-    // --- 2. SEGUNDO: Intentar Ollama local si está disponible ---
-    try {
-        console.log(`[LLM] Intentando Ollama local (${config.OLLAMA_MODEL})...`);
-        const ollamaResponse = await fetch(`${config.OLLAMA_URL}/api/chat`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                model: config.OLLAMA_MODEL,
-                messages: cleanMessages,
-                stream: false,
-                options: {
+    // --- 2. SEGUNDO: Fallback a Groq (con lista de modelos resiliente) ---
+    if (config.GROQ_API_KEY) {
+        const groqModels = Array.from(new Set([
+            process.env.GROQ_MODEL || "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-20b"
+        ]));
+        for (const model of groqModels) {
+            try {
+                console.log(`[LLM] ⚠️ Intentando fallback a Groq (${model})...`);
+                const groqResponse = await groq.chat.completions.create({
+                    messages: cleanMessages as any,
+                    model,
+                    tools: tools?.length ? (tools as any) : undefined,
+                    tool_choice: tools?.length ? "auto" : undefined,
                     temperature: 0.7,
-                    num_predict: 4096,
-                },
-            }),
-            signal: AbortSignal.timeout(60000),
-        });
+                    max_tokens: 4096,
+                });
 
-        if (ollamaResponse.ok) {
-            const data = await ollamaResponse.json() as any;
-            console.log("[LLM] ✅ Ollama local exitoso");
-            return {
-                role: "assistant",
-                content: data.message?.content || "",
-                tool_calls: data.message?.tool_calls,
-            };
-        } else {
-            console.warn(`[LLM] Ollama no disponible (${ollamaResponse.status})`);
+                const choice = groqResponse.choices[0]?.message;
+                if (choice) {
+                    console.log(`[LLM] ✅ Fallback a Groq (${model}) exitoso`);
+                    return choice;
+                }
+            } catch (groqErr: any) {
+                console.warn(`[LLM] Groq (${model}) falló:`, groqErr.message);
+                lastError = groqErr;
+            }
         }
-    } catch (err: any) {
-        console.warn(`[LLM] Ollama no responde: ${err.message}`);
     }
 
-    // --- 3. TERCERO: Fallback directo a Groq ---
-    try {
-        console.log("[LLM] ⚠️ Intentando fallback a Groq...");
-        const groqResponse = await groq.chat.completions.create({
-            messages: cleanMessages as any,
-            model: "llama-3.3-70b-versatile",
-            tools: tools?.length ? (tools as any) : undefined,
-            tool_choice: tools?.length ? "auto" : undefined,
-            temperature: 0.7,
-            max_tokens: 4096,
-        });
+    // --- 3. TERCERO: Ollama local (solo si OLLAMA_ENABLED=true) ---
+    if (process.env.OLLAMA_ENABLED === "true" && config.OLLAMA_URL) {
+        try {
+            console.log(`[LLM] Intentando Ollama local (${config.OLLAMA_MODEL})...`);
+            const ollamaResponse = await fetch(`${config.OLLAMA_URL}/api/chat`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    model: config.OLLAMA_MODEL,
+                    messages: cleanMessages,
+                    stream: false,
+                    options: {
+                        temperature: 0.7,
+                        num_predict: 4096,
+                    },
+                }),
+                signal: AbortSignal.timeout(45000),
+            });
 
-        const choice = groqResponse.choices[0]?.message;
-        if (choice) {
-            console.log("[LLM] ✅ Fallback a Groq exitoso");
-            return choice;
+            if (ollamaResponse.ok) {
+                const data = await ollamaResponse.json() as any;
+                console.log("[LLM] ✅ Ollama local exitoso");
+                return {
+                    role: "assistant",
+                    content: data.message?.content || "",
+                    tool_calls: data.message?.tool_calls,
+                };
+            } else {
+                console.warn(`[LLM] Ollama no disponible (${ollamaResponse.status})`);
+            }
+        } catch (err: any) {
+            console.warn(`[LLM] Ollama no responde: ${err.message}`);
         }
-    } catch (groqErr: any) {
-        console.warn("[LLM] Groq falló:", groqErr.message);
     }
 
-    // --- 4. CUARTO: OpenRouter (si hay API key válida y no es 401) ---
-    if (config.OPENROUTER_API_KEY && !config.OPENROUTER_API_KEY.includes("000f7605a5aab06373b068f17847db61adb41075881cb581b1e97c8b6a34677b")) {
+    // --- 4. CUARTO: OpenRouter (si hay API key configurada) ---
+    if (config.OPENROUTER_API_KEY) {
         try {
             console.log("[LLM] Probando OpenRouter...");
             const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {

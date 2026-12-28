@@ -113,25 +113,41 @@ export const serverMonitorTools: Record<string, Tool> = {
                     icecastData = { error: e.message };
                 }
 
-                // 3. Supabase Next Stream Data
-                const supabaseKey = process.env.NEXT_STREAM_SUPABASE_KEY || process.env.SUPABASE_KEY || "";
-                const supabaseUrl = process.env.NEXT_STREAM_SUPABASE_URL || (process.env.SUPABASE_URL ? `${process.env.SUPABASE_URL.replace(/\/$/, "")}/rest/v1` : "");
-                const headers = {
-                    "apikey": supabaseKey,
-                    "Authorization": `Bearer ${supabaseKey}`
+                // 3. Base de Datos Local Next Stream (PostgreSQL + PostgREST en Hetzner)
+                const postgrestUrl = (process.env.POSTGREST_URL || "http://127.0.0.1:3002").replace(/\/$/, "");
+                const dbHeaders: Record<string, string> = {};
+                if (process.env.POSTGREST_TOKEN) {
+                    dbHeaders["Authorization"] = `Bearer ${process.env.POSTGREST_TOKEN}`;
+                }
+
+                const parsePostgrestCount = (res: Response): number => {
+                    const range = res.headers.get("content-range") || "";
+                    const total = range.split("/")[1];
+                    const parsed = total ? parseInt(total, 10) : NaN;
+                    return Number.isFinite(parsed) ? parsed : 0;
                 };
 
                 try {
-                    const usersRes = await fetch(`${supabaseUrl}/user_profiles?select=count`, { headers: { ...headers, "Prefer": "count=exact" }, signal: AbortSignal.timeout(5000) });
-                    const usersCount = usersRes.ok ? (await usersRes.json())[0]?.count : 0;
+                    const usersRes = await fetch(`${postgrestUrl}/user_profiles?select=id&limit=1`, {
+                        headers: { ...dbHeaders, "Prefer": "count=exact" },
+                        signal: AbortSignal.timeout(5000)
+                    });
+                    const usersCount = usersRes.ok ? parsePostgrestCount(usersRes) : 0;
 
-                    const videosRes = await fetch(`${supabaseUrl}/videos?select=count`, { headers: { ...headers, "Prefer": "count=exact" }, signal: AbortSignal.timeout(5000) });
-                    const videosCatalogCount = videosRes.ok ? (await videosRes.json())[0]?.count : 0;
+                    const videosRes = await fetch(`${postgrestUrl}/videos?select=id&limit=1`, {
+                        headers: { ...dbHeaders, "Prefer": "count=exact" },
+                        signal: AbortSignal.timeout(5000)
+                    });
+                    const videosCatalogCount = videosRes.ok ? parsePostgrestCount(videosRes) : 0;
 
-                    const channelsRes = await fetch(`${supabaseUrl}/channels?select=name,emission_format,created_at`, { headers, signal: AbortSignal.timeout(5000) });
-                    const channels = channelsRes.ok ? await channelsRes.json() : [];
+                    const channelsRes = await fetch(`${postgrestUrl}/channels?select=name,emission_format,created_at`, {
+                        headers: dbHeaders,
+                        signal: AbortSignal.timeout(5000)
+                    });
+                    const channels = channelsRes.ok ? (await channelsRes.json()) as any[] : [];
 
                     nextStreamData = {
+                        fuente_db: "PostgreSQL / PostgREST Local (Hetzner)",
                         usuarios_registrados_en_app: usersCount,
                         videos_en_catalogo: videosCatalogCount,
                         canales_emision: channels.map((c: any) => ({
