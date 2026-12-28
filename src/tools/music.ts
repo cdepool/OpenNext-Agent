@@ -1,5 +1,5 @@
 import { Tool } from "./index.js";
-import ytdl from "ytdl-core";
+import ytdl from "@distube/ytdl-core";
 import ffmpeg from "fluent-ffmpeg";
 import sql from "mssql";
 import { config } from "../config.js";
@@ -44,6 +44,8 @@ export const musicTools: Record<string, Tool> = {
 
                 return new Promise((resolve, reject) => {
                     const stream = ytdl(args.url, { quality: "highestaudio" });
+                    
+                    // Intentar con FFmpeg
                     ffmpeg(stream)
                         .audioBitrate(192)
                         .toFormat("mp3")
@@ -52,7 +54,18 @@ export const musicTools: Record<string, Tool> = {
                             resolve(`✅ Multimedia descargada y convertida a MP3 en: ${outputPath}`);
                         })
                         .on("error", (err) => {
-                            reject(`❌ Error en la conversión: ${err.message}`);
+                            console.warn(`[Music] FFmpeg falló o no existe (${err.message}). Intentando descarga directa...`);
+                            
+                            // Fallback: Descarga directa del stream original (suele ser m4a/webm)
+                            const rawPath = path.join(outputDir, `${args.filename}.m4a`);
+                            const rawStream = ytdl(args.url, { quality: "highestaudio" });
+                            const fileStream = fs.createWriteStream(rawPath);
+                            
+                            rawStream.pipe(fileStream);
+                            fileStream.on("finish", () => {
+                                resolve(`✅ Descarga directa completada (sin conversión) en: ${rawPath}`);
+                            });
+                            fileStream.on("error", (e) => reject(`❌ Error en descarga directa: ${e.message}`));
                         });
                 });
             } catch (error: any) {

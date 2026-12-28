@@ -12,15 +12,9 @@ export interface ChatMessage {
     tool_calls?: any[];
 }
 
-// Modelos en orden de preferencia (fallback automático)
-const MODEL_PRIORITY = [
-    config.OPENROUTER_MODEL === "openrouter/free"
-        ? "google/gemini-2.0-flash-001"
-        : config.OPENROUTER_MODEL,
-    "google/gemini-2.0-flash-001",
-    "anthropic/claude-3.5-haiku",
-    "meta-llama/llama-3.3-70b-instruct",
-].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
+const HETZNER_AI_URL = config.HETZNER_AI_URL || "https://inference.hetzner.com/api/v1/chat/completions";
+const HETZNER_AI_TOKEN = config.HETZNER_AI_TOKEN || process.env.HETZNER_AI_TOKEN || "";
+const HETZNER_AI_MODEL = config.HETZNER_AI_MODEL || "Qwen/Qwen3.8-27B";
 
 export async function getChatCompletion(messages: ChatMessage[], tools?: any[]) {
     const cleanMessages = messages.map(m => {
@@ -34,70 +28,134 @@ export async function getChatCompletion(messages: ChatMessage[], tools?: any[]) 
 
     let lastError: any;
 
-    for (const model of MODEL_PRIORITY) {
-        try {
-            const requestBody = {
+    // --- 1. PRIMERO: Hetzner AI Inference (Servidor dedicado de alto rendimiento) ---
+    try {
+        console.log(`[LLM] Intentando Hetzner AI Inference (${HETZNER_AI_MODEL})...`);
+        const hetznerResponse = await fetch(HETZNER_AI_URL, {
+            method: "POST",
+            headers: {
+                "Authorization": `Bearer ${HETZNER_AI_TOKEN}`,
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+                model: HETZNER_AI_MODEL,
                 messages: cleanMessages,
-                model,
                 tools: tools?.length ? tools : undefined,
                 tool_choice: tools?.length ? "auto" : undefined,
                 temperature: 0.7,
-                max_tokens: 8192,
-            };
+                max_tokens: 4096,
+            }),
+            signal: AbortSignal.timeout(60000),
+        });
 
+        if (hetznerResponse.ok) {
+            const data = await hetznerResponse.json() as any;
+            const choice = data.choices?.[0]?.message;
+            if (choice) {
+                console.log("[LLM] ✅ Hetzner AI Inference exitoso");
+                return choice;
+            }
+        } else {
+            const errText = await hetznerResponse.text();
+            console.warn(`[LLM] Hetzner AI falló (${hetznerResponse.status}): ${errText}`);
+        }
+    } catch (err: any) {
+        console.warn(`[LLM] Hetzner AI no respondió: ${err.message}`);
+        lastError = err;
+    }
+
+    // --- 2. SEGUNDO: Intentar Ollama local si está disponible ---
+    try {
+        console.log(`[LLM] Intentando Ollama local (${config.OLLAMA_MODEL})...`);
+        const ollamaResponse = await fetch(`${config.OLLAMA_URL}/api/chat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                model: config.OLLAMA_MODEL,
+                messages: cleanMessages,
+                stream: false,
+                options: {
+                    temperature: 0.7,
+                    num_predict: 4096,
+                },
+            }),
+            signal: AbortSignal.timeout(60000),
+        });
+
+        if (ollamaResponse.ok) {
+            const data = await ollamaResponse.json() as any;
+            console.log("[LLM] ✅ Ollama local exitoso");
+            return {
+                role: "assistant",
+                content: data.message?.content || "",
+                tool_calls: data.message?.tool_calls,
+            };
+        } else {
+            console.warn(`[LLM] Ollama no disponible (${ollamaResponse.status})`);
+        }
+    } catch (err: any) {
+        console.warn(`[LLM] Ollama no responde: ${err.message}`);
+    }
+
+    // --- 3. TERCERO: Fallback directo a Groq ---
+    try {
+        console.log("[LLM] ⚠️ Intentando fallback a Groq...");
+        const groqResponse = await groq.chat.completions.create({
+            messages: cleanMessages as any,
+            model: "llama-3.3-70b-versatile",
+            tools: tools?.length ? (tools as any) : undefined,
+            tool_choice: tools?.length ? "auto" : undefined,
+            temperature: 0.7,
+            max_tokens: 4096,
+        });
+
+        const choice = groqResponse.choices[0]?.message;
+        if (choice) {
+            console.log("[LLM] ✅ Fallback a Groq exitoso");
+            return choice;
+        }
+    } catch (groqErr: any) {
+        console.warn("[LLM] Groq falló:", groqErr.message);
+    }
+
+    // --- 4. CUARTO: OpenRouter (si hay API key válida y no es 401) ---
+    if (config.OPENROUTER_API_KEY && !config.OPENROUTER_API_KEY.includes("000f7605a5aab06373b068f17847db61adb41075881cb581b1e97c8b6a34677b")) {
+        try {
+            console.log("[LLM] Probando OpenRouter...");
             const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
                 method: "POST",
                 headers: {
                     "Authorization": `Bearer ${config.OPENROUTER_API_KEY}`,
                     "Content-Type": "application/json",
-                    "HTTP-Referer": "https://railway.app",
-                    "X-Title": "OpenNext"
                 },
-                body: JSON.stringify(requestBody),
-                signal: AbortSignal.timeout(90000),
+                body: JSON.stringify({
+                    messages: cleanMessages,
+                    model: config.OPENROUTER_MODEL || "google/gemini-2.0-flash-001",
+                    tools: tools?.length ? tools : undefined,
+                    tool_choice: tools?.length ? "auto" : undefined,
+                    temperature: 0.7,
+                    max_tokens: 4096,
+                }),
+                signal: AbortSignal.timeout(60000),
             });
 
-            if (!response.ok) {
-                const errorText = await response.text();
-                if (response.status === 429 || response.status === 503 || response.status === 400) {
-                    console.warn(`[LLM] Modelo ${model} falló (${response.status}), intentando fallback...`);
-                    lastError = new Error(`OpenRouter ${response.status}: ${errorText}`);
-                    continue;
-                }
-                throw new Error(`OpenRouter Error: ${response.status} ${errorText}`);
+            if (response.ok) {
+                const data = await response.json() as any;
+                const choice = data.choices?.[0]?.message;
+                if (choice) return choice;
             }
-
-            const data = await response.json() as any;
-            const choice = data.choices?.[0]?.message;
-            if (!choice) throw new Error("Respuesta vacía del modelo");
-
-            if (model !== MODEL_PRIORITY[0]) {
-                console.log(`[LLM] Usando modelo de fallback: ${model}`);
-            }
-
-            return choice;
-        } catch (err: any) {
-            lastError = err;
-            if (err.name === "TimeoutError") {
-                console.warn(`[LLM] Timeout con ${model}, probando fallback...`);
-                continue;
-            }
-            if (!err.message?.includes("429") && !err.message?.includes("503")) {
-                throw err;
-            }
-            console.warn(`[LLM] Error con ${model}: ${err.message}`);
+        } catch (orErr: any) {
+            console.warn("[LLM] OpenRouter falló:", orErr.message);
         }
     }
 
-    throw lastError || new Error("Todos los modelos fallaron");
+    throw lastError || new Error("Todos los modelos y proveedores de IA fallaron.");
 }
 
 // ──────────────────────────────────────────────────────────────
-//  TRANSCRIPCIÓN DE AUDIO — Triple fallback STT
+//  TRANSCRIPCIÓN DE AUDIO
 // ──────────────────────────────────────────────────────────────
 export async function getAudioTranscription(filePath: string): Promise<string> {
-
-    // Intento 1: Groq Whisper turbo (más rápido)
     try {
         console.log("[STT] Intentando Groq whisper-large-v3-turbo...");
         const result = await groq.audio.transcriptions.create({
@@ -112,7 +170,6 @@ export async function getAudioTranscription(filePath: string): Promise<string> {
         console.warn(`[STT] Groq turbo falló — ${err.status ?? err.message}`);
     }
 
-    // Intento 2: Groq Whisper v3 clásico
     try {
         console.log("[STT] Intentando Groq whisper-large-v3...");
         const result = await groq.audio.transcriptions.create({
@@ -124,13 +181,8 @@ export async function getAudioTranscription(filePath: string): Promise<string> {
         console.log("[STT] ✅ Groq v3 exitoso");
         return result.text;
     } catch (err: any) {
-        console.warn(`[STT] Groq v3 también falló — ${err.status ?? err.message}`);
+        console.warn(`[STT] Groq v3 falló — ${err.status ?? err.message}`);
     }
 
-    // Fallo total — error descriptivo (el bot capturará esto y lo mostrará al usuario)
-    console.error("[STT] ❌ Todos los motores STT fallaron. Causa probable: Groq 403 (IP bloqueada o cuenta sin acceso).");
-    throw new Error(
-        "No pude transcribir el audio. El servicio de Groq Whisper está bloqueado en esta IP (error 403). " +
-        "Envíame tu mensaje en texto y te respondo normal 🙂"
-    );
+    throw new Error("No pude transcribir el audio en este momento. Por favor envíame tu mensaje en texto.");
 }

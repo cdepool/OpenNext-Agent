@@ -3,13 +3,14 @@ FROM node:22-alpine AS builder
 
 WORKDIR /app
 
-# Descargar el binario pre-compilado de gogcli y gh para Linux amd64
+# Herramientas necesarias
 RUN apk add --no-cache curl tar ffmpeg chromium nss freetype harfbuzz ca-certificates ttf-freefont && \
     curl -L https://github.com/steipete/gogcli/releases/download/v0.12.0/gogcli_0.12.0_linux_amd64.tar.gz | tar -xz && \
     mv gog /usr/local/bin/gog && \
     curl -L https://github.com/cli/cli/releases/download/v2.42.1/gh_2.42.1_linux_amd64.tar.gz | tar -xz && \
     mv gh_2.42.1_linux_amd64/bin/gh /usr/local/bin/gh
 
+# Instalar TODAS las dependencias (incluyendo devDeps para tsx y better-sqlite3)
 COPY package*.json ./
 RUN npm install
 
@@ -27,23 +28,24 @@ ENV PLAYWRIGHT_BROWSERS_PATH=0
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 ENV CHROME_BIN=/usr/bin/chromium-browser
 
-# Instalar ffmpeg y chromium también en la etapa de ejecución
+# Runtime deps
 RUN apk add --no-cache ffmpeg chromium nss freetype harfbuzz ca-certificates ttf-freefont
 
-# Copiar el binario de gog y gh desde la etapa builder
+# Copiar binarios de herramientas
 COPY --from=builder /usr/local/bin/gog /usr/local/bin/gog
 COPY --from=builder /usr/local/bin/gh /usr/local/bin/gh
 
-COPY package*.json ./
-RUN npm install --omit=dev
+# Copiar node_modules completo desde builder (incluye tsx, grammy, better-sqlite3)
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/package.json ./package.json
 
-# Copiar fuentes TypeScript (tsx las ejecuta directamente, sin compilar)
+# Copiar fuentes TypeScript
 COPY --from=builder /app/src ./src
-COPY tsconfig.json ./
+COPY --from=builder /app/tsconfig.json ./tsconfig.json
 
-# Copiar credenciales de Firebase (se añaden en el deploy o via Secret Manager)
-# COPY service-account.json ./service-account.json
+# Copiar base de datos SQLite inicial
+COPY memory.db ./memory.db
 
 EXPOSE 8080
 
-CMD ["npx", "tsx", "src/index.ts"]
+CMD ["node_modules/.bin/tsx", "src/index.ts"]

@@ -21,7 +21,7 @@ process.on("unhandledRejection", (reason) => {
     console.error("⚠️ Promesa rechazada no manejada:", reason);
 });
 
-const mode = process.env.NODE_ENV === "production" ? "webhook" : "polling";
+const mode = "polling";
 
 if (mode === "webhook") {
     // Producción: Cloud Run / Railway recibe webhooks de Telegram

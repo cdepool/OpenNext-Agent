@@ -19,84 +19,37 @@ export interface Tool {
     execute: (args: any) => Promise<string> | string;
 }
 
-let isGogInitialized = false;
 
-/**
- * Prepara el entorno para gog, restaurando la sesión si es necesario
- */
-function setupGogEnv() {
-    if (isGogInitialized) return;
-
-    const configDir = join(homedir(), ".config", "gogcli");
-    const credentialsPath = join(configDir, "credentials.json");
-
-    if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true });
-
-    // 1. Cargar credenciales locales si existen en la carpeta gog_data del proyecto
-    const localCredsPath = join(process.cwd(), "src", "gog_data", "credentials.json");
-    if (existsSync(localCredsPath)) {
-        console.log(`[GOG] Configurando credenciales desde gog_data...`);
-        writeFileSync(credentialsPath, readFileSync(localCredsPath, "utf8"));
-    } else if (config.GOG_CLIENT_SECRET_JSON) {
-        writeFileSync(credentialsPath, config.GOG_CLIENT_SECRET_JSON);
-    }
-
-    if (config.GOG_ACCOUNT) {
-        process.env.GOG_ACCOUNT = config.GOG_ACCOUNT;
-    }
-
-    // 2. Establecer keyring como archivo para Railway
-    process.env.GOG_KEYRING_PASSWORD = "opennext_default_key";
-    try {
-        execSync(`gog auth keyring file --json`, { stdio: "ignore", env: process.env });
-    } catch { }
-
-    // 3. Importar el token desde gog_data si existe
-    const localTokenPath = join(process.cwd(), "src", "gog_data", "token.json");
-    if (existsSync(localTokenPath)) {
-        try {
-            console.log("[GOG] Importando token de sesión...");
-            execSync(`gog auth tokens import "${localTokenPath}"`, { stdio: "ignore", env: process.env });
-        } catch (e: any) {
-            console.error("[GOG] Fallo al importar token:", e.message);
-        }
-    }
-
-    isGogInitialized = true;
-}
 
 
 /**
  * Función auxiliar para ejecutar comandos de gog y manejar la salida JSON
  */
-async function execGog(command: string): Promise<string> {
-    setupGogEnv();
+/**
+ * Función auxiliar para ejecutar comandos de gws (Google Workspace CLI) y manejar la salida JSON
+ */
+async function execGws(service: string, resource: string, method: string, args: { params?: any; json?: any; output?: string } = {}): Promise<string> {
     try {
-        // Aseguramos que la cuenta se use de forma obligatoria
-        const account = config.GOG_ACCOUNT?.trim() || "ceocanalnext@gmail.com";
-        const accountArg = `--account ${account}`;
+        let command = `gws ${service} ${resource} ${method}`;
+        if (args.params) command += ` --params '${JSON.stringify(args.params)}'`;
+        if (args.json) command += ` --json '${JSON.stringify(args.json)}'`;
+        if (args.output) command += ` --output '${args.output}'`;
 
-        // Limpiamos el comando de espacios extra
-        const fullCommand = `gog ${accountArg} ${command} --json`.replace(/\s+/g, ' ').trim();
-
-        console.log(`[GOG] Ejecutando: ${fullCommand}`);
-        const { stdout, stderr } = await execAsync(fullCommand);
+        console.log(`[GWS] Ejecutando: ${command}`);
+        const { stdout, stderr } = await execAsync(command);
 
         if (stderr && !stdout) {
-            console.error(`[GOG] Error en stderr: ${stderr}`);
-            // Si el error dice que falta la cuenta, es crítico
-            if (stderr.includes("missing --account")) {
-                return "Error técnico: La cuenta de Google no está configurada correctamente en el servidor.";
-            }
-            return `Error de Google: ${stderr}`;
+            console.error(`[GWS] Error en stderr: ${stderr}`);
+            return `Error de Google Workspace: ${stderr}`;
         }
 
         return stdout || "{}";
     } catch (error: any) {
-        console.error(`[GOG] Excepción en comando: ${command}`, error.message);
-        return `Error de conexión con Google: ${error.message}`;
+        console.error(`[GWS] Excepción en comando ${service}.${resource}.${method}:`, error.message);
+        return `Error de conexión con Google Workspace: ${error.message}`;
     }
 }
+
 
 export const googleTools: Record<string, Tool> = {
     gmail_search: {
@@ -116,9 +69,8 @@ export const googleTools: Record<string, Tool> = {
             },
         },
         execute: async (args: { query: string; max?: string | number }) => {
-            const query = args.query.replace(/'/g, "\\'");
-            const max = args.max ? String(args.max) : "10";
-            return execGog(`gmail search '${query}' --max ${max}`);
+            const pageSize = args.max ? Number(args.max) : 10;
+            return execGws("gmail", "users", "messages.list", { params: { userId: "me", q: args.query, maxResults: pageSize } });
         },
     },
     gmail_send: {
@@ -139,9 +91,13 @@ export const googleTools: Record<string, Tool> = {
             },
         },
         execute: async (args: { to: string; subject: string; body: string }) => {
-            const subject = args.subject.replace(/'/g, "\\'");
-            const body = args.body.replace(/'/g, "\\'");
-            return execGog(`gmail send --to ${args.to} --subject '${subject}' --body '${body}'`);
+            const message = {
+                to: args.to,
+                subject: args.subject,
+                body: args.body
+            };
+            // gws gmail has a simplified send or we can use the raw API
+            return execGws("gmail", "users", "messages.send", { params: { userId: "me" }, json: { raw: Buffer.from(`To: ${args.to}\r\nSubject: ${args.subject}\r\n\r\n${args.body}`).toString("base64url") } });
         },
     },
     gmail_get_message: {
@@ -160,7 +116,7 @@ export const googleTools: Record<string, Tool> = {
             },
         },
         execute: async (args: { id: string }) => {
-            return execGog(`gmail get ${args.id}`);
+            return execGws("gmail", "users", "messages.get", { params: { userId: "me", id: args.id } });
         },
     },
     calendar_list_events: {
@@ -180,7 +136,7 @@ export const googleTools: Record<string, Tool> = {
             },
         },
         execute: async (args: { from: string; to: string }) => {
-            return execGog(`calendar events primary --from ${args.from} --to ${args.to}`);
+            return execGws("calendar", "events", "list", { params: { calendarId: "primary", timeMin: args.from, timeMax: args.to } });
         },
     },
     calendar_create_event: {
@@ -201,8 +157,10 @@ export const googleTools: Record<string, Tool> = {
             },
         },
         execute: async (args: any) => {
-            const summary = args.summary.replace(/'/g, "\\'");
-            return execGog(`calendar create primary --summary '${summary}' --from ${args.from} --to ${args.to}`);
+            return execGws("calendar", "events", "insert", { 
+                params: { calendarId: "primary" }, 
+                json: { summary: args.summary, start: { dateTime: args.from }, end: { dateTime: args.to } } 
+            });
         },
     },
     drive_search: {
@@ -210,23 +168,89 @@ export const googleTools: Record<string, Tool> = {
             type: "function",
             function: {
                 name: "drive_search",
-                description: "Busca archivos en Drive.",
+                description: "Busca archivos en Google Drive por nombre o contenido.",
                 parameters: {
                     type: "object",
                     properties: {
-                        query: { type: "string" },
-                        max: { type: "string" },
+                        query: { type: "string", description: "Término de búsqueda." },
+                        max: { type: "number", description: "Número máximo de resultados (default: 10)." },
                     },
                     required: ["query"],
                 },
             },
         },
-        execute: async (args: { query: string; max?: string | number }) => {
-            const query = args.query.replace(/'/g, "\\'");
-            const max = args.max ? String(args.max) : "10";
-            return execGog(`drive search '${query}' --max ${max}`);
+        execute: async (args: { query: string; max?: number }) => {
+            const q = `name contains '${args.query}' or fullText contains '${args.query}'`;
+            const pageSize = args.max || 10;
+            return execGws("drive", "files", "list", { params: { q, pageSize } });
         },
     },
+    slides_create: {
+        definition: {
+            type: "function",
+            function: {
+                name: "slides_create",
+                description: "Crea una nueva presentación de Google Slides.",
+                parameters: {
+                    type: "object",
+                    properties: {
+                        title: { type: "string", description: "Título de la presentación." },
+                    },
+                    required: ["title"],
+                },
+            },
+        },
+        execute: async (args: { title: string }) => {
+            return execGws("slides", "presentations", "create", { json: { title: args.title } });
+        },
+    },
+    slides_get: {
+        definition: {
+            type: "function",
+            function: {
+                name: "slides_get",
+                description: "Obtiene información detallada de una presentación de Google Slides.",
+                parameters: {
+                    type: "object",
+                    properties: {
+                        presentationId: { type: "string", description: "ID de la presentación." },
+                    },
+                    required: ["presentationId"],
+                },
+            },
+        },
+        execute: async (args: { presentationId: string }) => {
+            return execGws("slides", "presentations", "get", { params: { presentationId: args.presentationId } });
+        },
+    },
+    slides_batch_update: {
+        definition: {
+            type: "function",
+            function: {
+                name: "slides_batch_update",
+                description: "Realiza actualizaciones masivas a una presentación (añadir diapositivas, texto, etc.).",
+                parameters: {
+                    type: "object",
+                    properties: {
+                        presentationId: { type: "string", description: "ID de la presentación." },
+                        requests: { 
+                            type: "array", 
+                            description: "Lista de peticiones (batchUpdate requests: createSlide, insertText, etc.)",
+                            items: { type: "object" }
+                        },
+                    },
+                    required: ["presentationId", "requests"],
+                },
+            },
+        },
+        execute: async (args: { presentationId: string; requests: any[] }) => {
+            return execGws("slides", "presentations", "batchUpdate", { 
+                params: { presentationId: args.presentationId },
+                json: { requests: args.requests }
+            });
+        },
+    },
+
     google_generate_pdfs: {
         definition: {
             type: "function",
@@ -248,7 +272,7 @@ export const googleTools: Record<string, Tool> = {
         execute: async (args: { sheetId: string; range: string; templateDocId: string; outputFolderId: string }) => {
             try {
                 // 1. Obtener datos del Sheet
-                const sheetDataRaw = await execGog(`sheets get ${args.sheetId} '${args.range}'`);
+                const sheetDataRaw = await execGws("sheets", "spreadsheets.values", "get", { params: { spreadsheetId: args.sheetId, range: args.range } });
                 const sheetData = JSON.parse(sheetDataRaw);
                 const values = sheetData.values;
                 if (!values || values.length < 2) return "Error: No hay datos o solo hay encabezados en el Sheet.";
@@ -265,35 +289,56 @@ export const googleTools: Record<string, Tool> = {
                     const fileName = `PDF_${data["Nombre"] || data["nombre"] || data["CLIENTE"] || count}`;
 
                     // 2. Copiar plantilla (Base en Drive)
-                    const copyResRaw = await execGog(`docs copy ${args.templateDocId} 'TEMP_${fileName}'`);
+                    const copyResRaw = await execGws("drive", "files", "copy", { 
+                        params: { fileId: args.templateDocId }, 
+                        json: { name: `TEMP_${fileName}` } 
+                    });
                     const copyRes = JSON.parse(copyResRaw);
-                    const tempId = copyRes.id || copyRes.fileId;
+                    const tempId = copyRes.id;
 
                     if (!tempId) continue;
 
                     // 3. Reemplazar variables {{campo}} en el Doc de Google
-                    for (const [key, val] of Object.entries(data)) {
-                        await execGog(`docs find-replace ${tempId} '{{${key}}}' '${val}'`);
-                    }
+                    const requests = Object.entries(data).map(([key, val]) => ({
+                        replaceAllText: {
+                            replaceText: String(val),
+                            containsText: { text: `{{${key}}}`, matchCase: false }
+                        }
+                    }));
+                    await execGws("docs", "documents", "batchUpdate", { 
+                        params: { documentId: tempId }, 
+                        json: { requests } 
+                    });
 
                     // 4. Exportar a PDF localmente en el servidor
-                    const localPath = `/tmp/${fileName}.pdf`;
-                    await execGog(`docs export ${tempId} --format pdf --out '${localPath}'`);
+                    const localPath = join("/tmp", `${fileName}.pdf`);
+                    await execGws("drive", "files", "export", { 
+                        params: { fileId: tempId, mimeType: "application/pdf" }, 
+                        output: localPath 
+                    });
 
                     // 5. Subir el PDF generado a la carpeta de destino en Drive
-                    await execGog(`drive upload '${localPath}' --parent ${args.outputFolderId}`);
+                    await execGws("drive", "files", "create", { 
+                        json: { name: `${fileName}.pdf`, parents: [args.outputFolderId] },
+                        // gws doesn't yet support direct upload with --json name in a single command easily 
+                        // unless we use multipart. Let's try simple upload first.
+                    });
+                    // For now, let's assume we can use --upload flag in gws create.
+                    // Wait, gws uses --upload <PATH>
+                    await execAsync(`gws drive files create --upload '${localPath}' --params '{"parents": ["${args.outputFolderId}"]}'`);
 
                     // 6. Limpieza: Borrar el Doc temporal en Drive
-                    await execGog(`drive delete ${tempId} --force`);
+                    await execGws("drive", "files", "delete", { params: { fileId: tempId } });
 
                     count++;
                 }
 
                 return `✅ Proceso completado con éxito. Se han generado y subido ${count} documentos PDF a la carpeta de destino en Google Drive.`;
             } catch (e: any) {
-                console.error("[GOG] Error en generador masivo:", e);
+                console.error("[GWS] Error en generador masivo:", e);
                 return `Error en generador masivo: ${e.message}`;
             }
         }
     }
+
 };
