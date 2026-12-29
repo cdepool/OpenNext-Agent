@@ -11,6 +11,11 @@ import { musicTools } from "./music.js";
 import { memoryTools } from "./memory.js";
 import { braveTools } from "./brave.js";
 import { browserTools } from "./browser.js";
+import { ghlTools } from "./ghl.js";
+import { socialMediaTools } from "./social_media.js";
+import { stitchTools } from "./stitch.js";
+import { anydeskTools } from "./anydesk.js";
+import { serverMonitorTools } from "./server_monitor.js";
 
 export interface Tool {
     definition: {
@@ -38,6 +43,10 @@ export const tools: Record<string, Tool> = {
     ...memoryTools,
     ...braveTools,
     ...browserTools,
+    ...ghlTools,
+    ...socialMediaTools,
+    ...anydeskTools,
+    ...serverMonitorTools,
 };
 
 export function getToolDefinitions() {

@@ -1,0 +1,8 @@
+{
+  "name": "antigravity-quota-guard",
+  "version": "1.0.0",
+  "description": "Mide en tiempo real el consumo por chat y ventana móvil en Antigravity y genera automáticamente un resumen de continuidad (HANDOFF_CONTINUAR.md) al acercarse al límite promedio.",
+  "author": {
+    "name": "Carlos Depool"
+  }
+}

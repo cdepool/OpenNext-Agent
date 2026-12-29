@@ -1,9 +1,6 @@
 node_modules
 npm-debug.log
 .env
-memory.db
-memory.db-shm
-memory.db-wal
 service-account.json
 .firebase
 .firebaserc
@@ -12,3 +9,4 @@ firestore.indexes.json
 dist
 .git
 *.md
+node_modules_sync.zip
